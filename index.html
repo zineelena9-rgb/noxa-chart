@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NOXA / USD — Live On-Chain Chart</title>
+<style>
+  :root{
+    --bg:#0B0E14; --panel:#141926; --panel2:#101522; --line:#232B3D;
+    --text:#E9EDF4; --muted:#7E8AA0; --faint:#4A5468;
+    --up:#3DCE8F; --down:#E8546B; --accent:#6FB7E8;
+    --mono:ui-monospace,'SF Mono',SFMono-Regular,Menlo,Consolas,monospace;
+    --sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;
+  }
+  html,body{background:var(--bg);color:var(--text);font-family:var(--sans);margin:0}
+  .wrap{max-width:1060px;margin:0 auto;padding:28px 20px 40px;display:flex;flex-direction:column;gap:18px}
+
+  header{display:flex;flex-wrap:wrap;align-items:baseline;gap:10px 16px}
+  .pair{font-size:26px;font-weight:700;letter-spacing:-.02em}
+  .pair small{color:var(--muted);font-weight:500;font-size:15px}
+  .chain{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--accent);border:1px solid var(--line);padding:3px 8px;border-radius:3px;align-self:center}
+  .live{display:flex;align-items:center;gap:6px;font:600 11px var(--mono);letter-spacing:.06em;color:var(--muted);align-self:center}
+  .dot{width:7px;height:7px;border-radius:50%;background:var(--faint)}
+  .live.ok .dot{background:var(--up);animation:pulse 2s infinite}
+  .live.ok{color:var(--up)}
+  .live.err{color:var(--down)} .live.err .dot{background:var(--down)}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+  @media (prefers-reduced-motion: reduce){.live.ok .dot{animation:none}}
+  .lastpx{font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:26px;font-weight:600;margin-left:auto}
+  .chg{font-family:var(--mono);font-size:14px;align-self:center}
+  .chg.up{color:var(--up)} .chg.down{color:var(--down)}
+
+  .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:6px;overflow:hidden}
+  .stat{background:var(--panel2);padding:10px 14px;display:flex;flex-direction:column;gap:3px}
+  .stat b{font-family:var(--mono);font-variant-numeric:tabular-nums;font-weight:600;font-size:15px}
+  .stat span{font-size:10.5px;letter-spacing:.09em;text-transform:uppercase;color:var(--muted)}
+
+  .chartcard{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 12px 8px}
+  .toolbar{display:flex;align-items:center;gap:8px;padding:2px 4px 10px;flex-wrap:wrap}
+  .tg{display:flex;border:1px solid var(--line);border-radius:5px;overflow:hidden}
+  .tg button{background:none;border:0;color:var(--muted);font:600 12px var(--mono);padding:5px 12px;cursor:pointer}
+  .tg button.on{background:var(--line);color:var(--text)}
+  .tg button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+  .ohlc{font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:12px;color:var(--muted);margin-left:auto;min-height:15px;white-space:nowrap;overflow-x:auto}
+  .ohlc b{color:var(--text);font-weight:600}
+  .ohlc b.up{color:var(--up)} .ohlc b.down{color:var(--down)}
+  canvas{display:block;width:100%;cursor:crosshair}
+
+  footer{color:var(--faint);font-size:12px;line-height:1.6}
+  footer code{font-family:var(--mono);font-size:11px;color:var(--muted)}
+  footer a{color:var(--muted)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="pair">NOXA <small>/ USD</small></div>
+    <div class="chain">DBK Chain · Noxa DEX V3 pool</div>
+    <div class="live" id="live"><span class="dot"></span><span id="livetxt">connecting…</span></div>
+    <div class="lastpx" id="lastpx">—</div>
+    <div class="chg" id="chg"></div>
+  </header>
+
+  <div class="stats" id="stats"></div>
+
+  <div class="chartcard">
+    <div class="toolbar">
+      <div class="tg" role="group" aria-label="Timeframe">
+        <button id="tf15" class="on">15m</button><button id="tf60">1h</button>
+      </div>
+      <div class="tg" role="group" aria-label="Scale">
+        <button id="sclog" class="on">log</button><button id="sclin">lin</button>
+      </div>
+      <div class="ohlc" id="ohlc"></div>
+    </div>
+    <canvas id="cv" height="460" aria-label="NOXA price candlestick chart"></canvas>
+  </div>
+
+  <footer>
+    Reads pool <code>0x00b9b5096dcb4aad445e78c5a264dfe472867653</code> (WETH/NOXA, V3)
+    directly from DBK Chain RPC in your browser — new swaps every 30s, live tick from <code>slot0</code>,
+    ETH/USD via CoinGecko. Token <code>0x6778980c66bcd9A8F74D73BD1b608483c40E8DdE</code> ·
+    supply 1,000,000 · 400,000 burned. Times UTC. Unofficial community chart — not affiliated with noxa.fi. Not financial advice.
+  </footer>
+</div>
+
+<script src="data.js"></script>
+<script>
+'use strict';
+const RPC='https://rpc.mainnet.dbkchain.io';
+const POOL='0x00b9b5096dcb4aad445e78c5a264dfe472867653';
+const SWAP_TOPIC='0xc42079f94a6350d7e6235f29174924f928cc2ac818eb64fed8004e115fbcca67';
+const CIRC=600000, CANDLE=900, POLL_MS=30000, ETH_MS=300000;
+
+// master 15m candle map from baked data
+const m15=new Map();
+for(const r of BAKED.candles) m15.set(r[0],{t:r[0],o:r[1],h:r[2],l:r[3],c:r[4],v:r[5]});
+let lastBlock=BAKED.lastBlock, anchorTs=BAKED.anchorTs, anchorBn=BAKED.lastBlock;
+let ethUsd=BAKED.ethUsd, ethAt=0, lastOk=0;
+
+let tf=15, useLog=true, hover=-1;
+const cv=document.getElementById('cv'), ctx=cv.getContext('2d');
+const css=v=>getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+
+const fmtP=p=>p>=100?p.toFixed(1):p>=1?p.toFixed(2):p>=0.1?p.toFixed(3):p.toFixed(4);
+const fmtU=v=>v>=1e6?'$'+(v/1e6).toFixed(2)+'M':v>=1e3?'$'+(v/1e3).toFixed(1)+'K':'$'+v.toFixed(0);
+const fmtT=t=>{const d=new Date(t*1000);
+  const mo=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][d.getUTCMonth()];
+  return mo+' '+d.getUTCDate()+' '+String(d.getUTCHours()).padStart(2,'0')+':'+String(d.getUTCMinutes()).padStart(2,'0');};
+const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;};
+
+function candles(){
+  const ks=[...m15.keys()].sort((a,b)=>a-b);
+  if(tf===15) return ks.map(k=>m15.get(k));
+  const step=3600, m=new Map();
+  for(const k of ks){
+    const c15=m15.get(k), b=Math.floor(k/step)*step, c=m.get(b);
+    if(!c) m.set(b,{t:b,o:c15.o,h:c15.h,l:c15.l,c:c15.c,v:c15.v});
+    else{c.h=Math.max(c.h,c15.h);c.l=Math.min(c.l,c15.l);c.c=c15.c;c.v+=c15.v;}
+  }
+  return [...m.values()].sort((a,b)=>a.t-b.t);
+}
+
+function tickCandle(ts,price,volUsd){
+  const k=Math.floor(ts/CANDLE)*CANDLE, c=m15.get(k);
+  if(!c) m15.set(k,{t:k,o:price,h:price,l:price,c:price,v:volUsd});
+  else{c.h=Math.max(c.h,price);c.l=Math.min(c.l,price);c.c=price;c.v+=volUsd;}
+}
+
+function header(){
+  const cs=candles(); if(!cs.length) return;
+  const px=cs[cs.length-1].c, first=cs[0].o;
+  const chg=(px/first-1)*100;
+  document.getElementById('lastpx').textContent='$'+fmtP(px);
+  const ch=document.getElementById('chg');
+  ch.textContent=(chg>=0?'+':'')+(chg>=1000?chg.toFixed(0):chg.toFixed(1))+'% since launch';
+  ch.className='chg '+(chg>=0?'up':'down');
+  let hi=0,vol=0;
+  for(const c of cs){hi=Math.max(hi,c.h);vol+=c.v;}
+  const cells=[
+    ['Market cap (600k circ.)',fmtU(px*CIRC)],
+    ['FDV (1M supply)',fmtU(px*1e6)],
+    ['All-time high','$'+fmtP(hi)],
+    ['Launch price','$'+fmtP(cs[0].o)],
+    ['Total volume',fmtU(vol)],
+    ['ETH/USD','$'+ethUsd.toFixed(0)],
+  ];
+  const wrap=document.getElementById('stats');
+  wrap.replaceChildren();
+  for(const c of cells){
+    const d=el('div','stat');
+    d.appendChild(el('b',null,c[1]));
+    d.appendChild(el('span',null,c[0]));
+    wrap.appendChild(d);
+  }
+}
+
+function setOhlc(c){
+  const box=document.getElementById('ohlc');
+  box.replaceChildren();
+  if(!c){box.textContent='hover for OHLC';return;}
+  const up=c.c>=c.o;
+  const add=(label,val,cls)=>{
+    box.appendChild(document.createTextNode(' '+label+' '));
+    box.appendChild(el('b',cls,val));
+  };
+  box.appendChild(document.createTextNode(fmtT(c.t)+' UTC '));
+  add('O',fmtP(c.o)); add('H',fmtP(c.h)); add('L',fmtP(c.l));
+  add('C',fmtP(c.c),up?'up':'down'); add('· Vol',fmtU(c.v));
+}
+
+const PADR=64, PADB=22, VOLH=70;
+let view=[];
+function draw(){
+  view=candles();
+  const w=cv.clientWidth, h=460, dpr=window.devicePixelRatio||1;
+  cv.width=w*dpr; cv.height=h*dpr; ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.clearRect(0,0,w,h);
+  const n=view.length; if(!n) return;
+  const plotW=w-PADR, priceH=h-PADB-VOLH-10;
+  const slot=plotW/n, bw=Math.max(2,Math.min(14,slot*0.65));
+  let hi=-Infinity,lo=Infinity,vmax=0;
+  for(const c of view){hi=Math.max(hi,c.h);lo=Math.min(lo,c.l);vmax=Math.max(vmax,c.v);}
+  const yv=useLog
+    ? p=>priceH-((Math.log(p)-Math.log(lo))/(Math.log(hi)-Math.log(lo)))*priceH
+    : p=>priceH-((p-lo)/(hi-lo))*priceH;
+  const xs=i=>i*slot+slot/2;
+
+  ctx.font='11px '+css('--mono'); ctx.textBaseline='middle';
+  ctx.strokeStyle=css('--line'); ctx.fillStyle=css('--muted'); ctx.lineWidth=1;
+  for(let i=0;i<=6;i++){
+    const p=useLog?Math.exp(Math.log(lo)+(Math.log(hi)-Math.log(lo))*i/6):lo+(hi-lo)*i/6;
+    const y=Math.round(yv(p))+0.5;
+    ctx.globalAlpha=.55; ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(plotW,y); ctx.stroke(); ctx.globalAlpha=1;
+    ctx.fillText('$'+fmtP(p),plotW+8,y);
+  }
+  ctx.textBaseline='alphabetic';
+  const every=Math.ceil(n/7);
+  for(let i=0;i<n;i+=every) ctx.fillText(fmtT(view[i].t),Math.min(xs(i)-24,plotW-70),h-6);
+
+  const volTop=priceH+10;
+  for(let i=0;i<n;i++){
+    const c=view[i];
+    ctx.fillStyle=c.c>=c.o?css('--up'):css('--down');
+    ctx.globalAlpha=.35;
+    const vh=Math.max(1,(c.v/vmax)*VOLH);
+    ctx.fillRect(xs(i)-bw/2,volTop+VOLH-vh,bw,vh);
+    ctx.globalAlpha=1;
+  }
+  for(let i=0;i<n;i++){
+    const c=view[i], col=c.c>=c.o?css('--up'):css('--down'), x=xs(i);
+    ctx.strokeStyle=col; ctx.fillStyle=col; ctx.lineWidth=1;
+    ctx.beginPath(); ctx.moveTo(x,yv(c.h)); ctx.lineTo(x,yv(c.l)); ctx.stroke();
+    const yO=yv(c.o), yC=yv(c.c);
+    ctx.fillRect(x-bw/2,Math.min(yO,yC),bw,Math.max(1,Math.abs(yC-yO)));
+  }
+  const lp=view[n-1].c, ylp=Math.round(yv(lp))+0.5;
+  ctx.strokeStyle=css('--accent'); ctx.setLineDash([4,4]); ctx.globalAlpha=.8;
+  ctx.beginPath(); ctx.moveTo(0,ylp); ctx.lineTo(plotW,ylp); ctx.stroke();
+  ctx.setLineDash([]); ctx.globalAlpha=1;
+  ctx.fillStyle=css('--accent'); ctx.fillRect(plotW+2,ylp-9,60,18);
+  ctx.fillStyle='#0B0E14'; ctx.font='bold 11px '+css('--mono'); ctx.textBaseline='middle';
+  ctx.fillText('$'+fmtP(lp),plotW+7,ylp);
+
+  if(hover>=0&&hover<n){
+    const x=Math.round(xs(hover))+0.5;
+    ctx.strokeStyle=css('--faint'); ctx.setLineDash([3,3]);
+    ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,h-PADB); ctx.stroke(); ctx.setLineDash([]);
+    setOhlc(view[hover]);
+  } else setOhlc(null);
+}
+
+// ---------- live updates ----------
+async function rpc(method,params){
+  const r=await fetch(RPC,{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})});
+  const j=await r.json();
+  if(j.error) throw new Error(j.error.message);
+  return j.result;
+}
+const toInt=h=>parseInt(h,16);
+const signed=h=>{let v=BigInt('0x'+h);if(v>=2n**255n)v-=2n**256n;return v;};
+
+function setLive(state,txt){
+  const e=document.getElementById('live');
+  e.className='live '+state;
+  document.getElementById('livetxt').textContent=txt;
+}
+
+async function refreshEth(){
+  if(Date.now()-ethAt<ETH_MS) return;
+  try{
+    const r=await fetch('https://api.coingecko.com/api/v3/simple/price?ids=ethereum&vs_currencies=usd');
+    const j=await r.json();
+    if(j.ethereum&&j.ethereum.usd){ethUsd=j.ethereum.usd;ethAt=Date.now();}
+  }catch(e){/* keep stale ethUsd */}
+}
+
+async function poll(){
+  try{
+    await refreshEth();
+    const latest=toInt(await rpc('eth_blockNumber',[]));
+    if(latest>lastBlock){
+      const blk=await rpc('eth_getBlockByNumber',['0x'+latest.toString(16),false]);
+      anchorTs=toInt(blk.timestamp); anchorBn=latest;
+      const logs=await rpc('eth_getLogs',[{address:POOL,topics:[SWAP_TOPIC],
+        fromBlock:'0x'+(lastBlock+1).toString(16),toBlock:'0x'+latest.toString(16)}]);
+      for(const lg of logs){
+        const d=lg.data.slice(2);
+        const bn=toInt(lg.blockNumber);
+        const a0=Number(signed(d.slice(0,64)))/1e18;
+        const sqrtP=Number(BigInt('0x'+d.slice(128,192)))/2**96;
+        const ppw=sqrtP*sqrtP;
+        if(ppw<=0) continue;
+        const ts=anchorTs-(latest-bn)*2;
+        tickCandle(ts,ethUsd/ppw,Math.abs(a0)*ethUsd);
+      }
+      lastBlock=latest;
+    }
+    // live tick from slot0 even with no swaps
+    const s0=await rpc('eth_call',[{to:POOL,data:'0x3850c7bd'},'latest']);
+    const sqrtP=Number(BigInt(s0.slice(0,66)))/2**96;
+    if(sqrtP>0) tickCandle(anchorTs,ethUsd/(sqrtP*sqrtP),0);
+    lastOk=Date.now();
+    setLive('ok','LIVE · block '+lastBlock.toLocaleString());
+    header(); if(hover<0) draw();
+  }catch(e){
+    const age=lastOk?Math.round((Date.now()-lastOk)/1000)+'s ago':'never';
+    setLive('err','reconnecting · last data '+age);
+  }
+}
+
+cv.addEventListener('mousemove',e=>{
+  const r=cv.getBoundingClientRect();
+  const slot=(cv.clientWidth-PADR)/Math.max(1,view.length);
+  const i=Math.floor((e.clientX-r.left)/slot);
+  hover=(i>=0&&i<view.length)?i:-1; draw();
+});
+cv.addEventListener('mouseleave',()=>{hover=-1;draw();});
+function setTg(onId,offId,fn){
+  document.getElementById(onId).addEventListener('click',()=>{
+    document.getElementById(onId).classList.add('on');
+    document.getElementById(offId).classList.remove('on');
+    fn(); hover=-1; draw();
+  });
+}
+setTg('tf15','tf60',()=>{tf=15;});
+setTg('tf60','tf15',()=>{tf=60;});
+setTg('sclog','sclin',()=>{useLog=true;});
+setTg('sclin','sclog',()=>{useLog=false;});
+window.addEventListener('resize',()=>draw());
+
+header(); draw(); poll();
+setInterval(poll,POLL_MS);
+</script>
+</body>
+</html>
